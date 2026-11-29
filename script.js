@@ -173,12 +173,29 @@ async function loadRecords() {
   return Object.fromEntries(results);
 }
 
-function toDatetimeLocal(isoString) {
+function formatPaymentDate(isoString) {
   if (!isoString) return '';
   const date = new Date(isoString);
-  if (isNaN(date.getTime())) return '';
-  const offset = date.getTimezoneOffset() * 60000;
-  return new Date(date.getTime() - offset).toISOString().slice(0, 16);
+  if (Number.isNaN(date.getTime())) return '';
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${month}/${day}/${date.getFullYear()}`;
+}
+
+function parsePaymentDate(value) {
+  const input = value.trim();
+  if (!input) return { date: '', error: '' };
+  const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(input);
+  if (!match) return { date: '', error: 'Enter the payment date as MM/DD/YYYY, for example 11/04/2026.' };
+
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  const year = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  if (year < 1000 || month < 1 || month > 12 || date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+    return { date: '', error: 'Enter a valid calendar date.' };
+  }
+  return { date: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`, error: '' };
 }
 
 function sanitizeProofUrl(url) {
@@ -751,45 +768,6 @@ function inputField(name, label, value = '', type = 'text', required = true, ext
   return `<label class="form-field">${label}<input name="${name}" type="${type}" value="${escapeHtml(value)}" ${required ? 'required' : ''} ${extra}></label>`;
 }
 
-function daysInMonth(year, month) {
-  return new Date(year, month, 0).getDate();
-}
-
-function paymentDateFields(date = '') {
-  const year = date ? Number(date.slice(0, 4)) : today.getFullYear();
-  const month = date ? date.slice(5, 7) : '';
-  const day = date ? date.slice(8, 10) : '';
-  const monthOptions = Array.from({ length: 12 }, (_, index) => {
-    const value = String(index + 1).padStart(2, '0');
-    return `<option value="${value}" ${value === month ? 'selected' : ''}>${index + 1}</option>`;
-  }).join('');
-  const dayOptions = month
-    ? Array.from({ length: daysInMonth(year, Number(month)) }, (_, index) => {
-      const value = String(index + 1).padStart(2, '0');
-      return `<option value="${value}" ${value === day ? 'selected' : ''}>${index + 1}</option>`;
-    }).join('')
-    : '';
-
-  return `<div class="form-field payment-date-field"><span>Payment date</span><div class="payment-date-selects"><select name="paidMonth" aria-label="Payment month"><option value="">Month</option>${monthOptions}</select><select name="paidDay" aria-label="Payment day" ${month ? '' : 'disabled'}><option value="">Day</option>${dayOptions}</select><span class="payment-date-year">${year}</span><input type="hidden" name="paidYear" value="${year}"></div><small class="payment-date-hint">Year is set automatically</small></div>`;
-}
-
-function updatePaymentDayOptions(form) {
-  const monthSelect = form.querySelector('[name="paidMonth"]');
-  const daySelect = form.querySelector('[name="paidDay"]');
-  const year = Number(form.querySelector('[name="paidYear"]').value);
-  const selectedDay = Number(daySelect.value);
-  const month = Number(monthSelect.value);
-  const dayCount = month ? daysInMonth(year, month) : 0;
-  const options = ['<option value="">Day</option>'];
-  for (let day = 1; day <= dayCount; day += 1) {
-    const value = String(day).padStart(2, '0');
-    options.push(`<option value="${value}">${day}</option>`);
-  }
-  daySelect.innerHTML = options.join('');
-  daySelect.disabled = !month;
-  if (selectedDay && selectedDay <= dayCount) daySelect.value = String(selectedDay).padStart(2, '0');
-}
-
 function openForm(type, id = '') {
   if (!entryDialog || !entryForm) return;
   const editing = Boolean(id);
@@ -862,8 +840,8 @@ function openForm(type, id = '') {
   } else if (type === 'payment') {
     const tenantOptions = records.tenants.map((tenant) => ({ value: tenant.id, label: tenant.name }));
     const statusOptions = ['Paid in full', 'Partial', 'Due', 'Overdue', 'Pending review', 'Declined'].map((value) => ({ value, label: value }));
-    const paidOn = toDatetimeLocal(existing?.paidOn).slice(0, 10);
-    entryForm.innerHTML = `${selectField('tenantId', 'Tenant *', tenantOptions, existing?.tenantId || '')}${inputField('month', 'Rent month *', existing?.month || currentMonth, 'month')}${selectField('status', 'Payment status', statusOptions, existing?.status || 'Paid in full')}${inputField('amount', 'Amount paid (₱) *', existing?.amount ?? '', 'number', true, 'min="0" step="1"')}${paymentDateFields(paidOn)}<div class="form-actions"><button type="button" class="button button-secondary" data-action="close-dialog">Cancel</button><button class="button button-primary" type="submit">${editing ? 'Save changes' : 'Record payment'}</button></div>`;
+    const paidOn = formatPaymentDate(existing?.paidOn);
+    entryForm.innerHTML = `${selectField('tenantId', 'Tenant *', tenantOptions, existing?.tenantId || '')}${inputField('month', 'Rent month *', existing?.month || currentMonth, 'month')}${selectField('status', 'Payment status', statusOptions, existing?.status || 'Paid in full')}${inputField('amount', 'Amount paid (₱) *', existing?.amount ?? '', 'number', true, 'min="0" step="1"')}${inputField('paidOn', 'Payment date', paidOn, 'text', false, 'inputmode="numeric" placeholder="MM/DD/YYYY" autocomplete="off"')}<div class="form-actions"><button type="button" class="button button-secondary" data-action="close-dialog">Cancel</button><button class="button button-primary" type="submit">${editing ? 'Save changes' : 'Record payment'}</button></div>`;
   } else if (type === 'loan') {
     const tenantOptions = records.tenants.filter((tenant) => tenant.status === 'Active').map((tenant) => ({ value: tenant.id, label: tenant.name }));
     const statusOptions = ['Pending', 'Approved', 'Declined', 'Repaid'].map((value) => ({ value, label: value }));
@@ -937,8 +915,9 @@ async function saveForm(form) {
       condition: values.condition
     };
   } else if (type === 'payment') {
-    if (Boolean(values.paidMonth) !== Boolean(values.paidDay)) {
-      showToast('Choose both a payment month and day, or leave the date blank.');
+    const parsedPaidOn = parsePaymentDate(values.paidOn || '');
+    if (parsedPaidOn.error) {
+      showToast(parsedPaidOn.error);
       return;
     }
     const duplicateIndex = records.payments.findIndex((payment) => payment.id !== id && payment.tenantId === values.tenantId && payment.month === values.month);
@@ -946,8 +925,8 @@ async function saveForm(form) {
       showToast('A rent record already exists for this tenant and month. Edit that record instead.');
       return;
     }
-    const paidOnIso = values.paidMonth
-      ? new Date(`${values.paidYear}-${values.paidMonth}-${values.paidDay}T00:00:00`).toISOString()
+    const paidOnIso = parsedPaidOn.date
+      ? new Date(`${parsedPaidOn.date}T00:00:00`).toISOString()
       : null;
     record = {
       ...records.payments[existingIndex],
@@ -1360,9 +1339,6 @@ entryForm?.addEventListener('submit', async (event) => {
 
 entryForm?.addEventListener('click', (event) => {
   if (event.target.closest('[data-action="close-dialog"]')) entryDialog.close();
-});
-entryForm?.addEventListener('change', (event) => {
-  if (event.target.name === 'paidMonth') updatePaymentDayOptions(entryForm);
 });
 entryDialog?.addEventListener('click', (event) => {
   if (event.target.closest('[data-action="close-dialog"]')) entryDialog.close();
