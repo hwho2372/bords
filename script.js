@@ -244,6 +244,13 @@ function statusBadge(status) {
   return `<span class="status ${tone} ${statusClass(status)}">${escapeHtml(status)}</span>`;
 }
 
+function paymentToggle(tenantId) {
+  const tenant = tenantById(tenantId);
+  if (!tenant) return '';
+  const paid = paymentForTenant(tenant.id)?.status === 'Paid in full';
+  return `<button type="button" class="payment-toggle ${paid ? 'is-paid' : 'is-unpaid'}" data-action="toggle-current-month-payment" data-id="${escapeHtml(tenant.id)}" aria-pressed="${paid ? 'true' : 'false'}" aria-label="Mark ${escapeHtml(tenant.name)} ${paid ? 'unpaid' : 'paid'} for ${escapeHtml(currentMonth)}"><span class="payment-toggle-dot" aria-hidden="true"></span><span>${paid ? 'Paid' : 'Unpaid'}</span></button>`;
+}
+
 function actionButtons(type, id) {
   return `<div class="row-actions"><button type="button" class="text-button" data-action="edit" data-type="${type}" data-id="${escapeHtml(id)}">Edit</button><button type="button" class="text-button danger-text" data-action="delete" data-type="${type}" data-id="${escapeHtml(id)}">Delete</button></div>`;
 }
@@ -632,8 +639,22 @@ function renderView(view = currentView) {
     const availableCount = records.rooms.filter((room) => roomStatus(room) === 'Available').length;
     viewRoot.innerHTML = `<section class="data-view"><div class="view-heading"><div><span class="panel-label">HOUSE RECORDS</span><h2>Rooms</h2></div><div class="heading-actions"><span class="panel-count">${availableCount} available · ${records.rooms.length} total</span><button class="button button-primary" data-action="add" data-type="room">＋ Add room</button></div></div>${requestsPanel}<div class="panel room-catalog"><div class="room-grid">${cards.length ? cards.join('') : '<div class="room-grid-empty"><strong>No rooms found</strong><span>Try clearing your search or add a new room.</span></div>'}</div></div></section>`;
   } else if (view === 'rent') {
+    const unrecordedPayments = records.tenants
+      .filter((tenant) => tenant.status === 'Active' && !paymentForTenant(tenant.id))
+      .map((tenant) => ({
+        id: '',
+        tenantId: tenant.id,
+        month: currentMonth,
+        status: 'Unpaid',
+        amount: 0,
+        method: '',
+        paidOn: '',
+        proofImage: '',
+        isUnrecorded: true
+      }));
+    const allPayments = [...records.payments, ...unrecordedPayments];
     const filteredPayments = query
-      ? records.payments.filter((payment) => {
+      ? allPayments.filter((payment) => {
           const tenant = tenantById(payment.tenantId);
           const room = tenant ? roomForTenant(tenant) : null;
           return (tenant?.name || '').toLowerCase().includes(query) ||
@@ -642,19 +663,28 @@ function renderView(view = currentView) {
                  (payment.method || '').toLowerCase().includes(query) ||
                  payment.status.toLowerCase().includes(query);
         })
-      : records.payments;
+      : allPayments;
 
     const rows = filteredPayments.map((payment) => {
       const tenant = tenantById(payment.tenantId);
       const room = tenant ? roomForTenant(tenant) : null;
-      const submittedAt = payment.paidOn ? new Date(payment.paidOn).toLocaleString() : '—';
+      const submittedAt = payment.paidOn ? new Date(payment.paidOn).toLocaleDateString() : '—';
       const safeProof = sanitizeProofUrl(payment.proofImage);
       const proof = safeProof
         ? `<a class="proof-link" href="${safeProof}" target="_blank" rel="noopener noreferrer">View proof</a>`
         : '—';
       const reviewActions = payment.status === 'Pending review'
         ? `<div class="row-actions"><button type="button" class="text-button" data-action="review-payment" data-status="approve" data-id="${escapeHtml(payment.id)}">Approve</button><button type="button" class="text-button danger-text" data-action="review-payment" data-status="decline" data-id="${escapeHtml(payment.id)}">Decline</button></div>`
-        : actionButtons('payment', payment.id);
+        : '';
+      const paymentActions = [
+        reviewActions,
+        payment.isUnrecorded
+          ? `${paymentToggle(tenant?.id || '')}<div class="row-actions"><button type="button" class="text-button" data-action="record-tenant-payment" data-id="${escapeHtml(tenant?.id || '')}">Add payment details</button></div>`
+          : tenant && payment.month === currentMonth ? paymentToggle(tenant.id) : '',
+        payment.isUnrecorded
+          ? ''
+          : `<div class="row-actions"><button type="button" class="text-button" data-action="edit" data-type="payment" data-id="${escapeHtml(payment.id)}">Edit info</button><button type="button" class="text-button danger-text" data-action="delete" data-type="payment" data-id="${escapeHtml(payment.id)}">Delete</button></div>`
+      ].filter(Boolean).join('');
 
       const tenantCell = tenant
         ? `<button type="button" class="tenant-name-link" data-action="view-tenant" data-id="${tenant.id}" title="Click to view tenant dossier">${escapeHtml(tenant.name)}</button>`
@@ -669,10 +699,10 @@ function renderView(view = currentView) {
         escapeHtml(payment.method || '—'),
         escapeHtml(submittedAt),
         proof,
-        reviewActions
+        paymentActions
       ];
     });
-    viewRoot.innerHTML = `<section class="data-view"><div class="view-heading"><div><span class="panel-label">HOUSE RECORDS</span><h2>Rent payments</h2></div><div class="heading-actions"><span class="panel-count">${records.payments.filter((payment) => payment.status === 'Pending review').length} awaiting review · ${records.payments.length} total</span><button class="button button-primary" data-action="add" data-type="payment">＋ Record payment</button></div></div><div class="panel">${renderTable(['Tenant', 'Room', 'Month', 'Status', 'Amount', 'Method', 'Payment date & time', 'Proof', 'Actions'], rows, query ? 'No payments match your search.' : 'No rent payments to show.')}</div></section>`;
+    viewRoot.innerHTML = `<section class="data-view"><div class="view-heading"><div><span class="panel-label">HOUSE RECORDS</span><h2>Rent payments</h2></div><div class="heading-actions"><span class="panel-count">${records.payments.filter((payment) => payment.status === 'Pending review').length} awaiting review · ${records.payments.length} recorded</span><button class="button button-primary" data-action="add" data-type="payment">＋ Record payment</button></div></div><div class="panel">${renderTable(['Tenant', 'Room', 'Month', 'Status', 'Amount', 'Method', 'Payment date', 'Proof', 'Actions'], rows, query ? 'No payments match your search.' : 'No rent payments to show.')}</div></section>`;
   } else if (view === 'loans') {
     const filteredLoans = query
       ? records.loans.filter((loan) => {
@@ -719,6 +749,45 @@ function selectField(name, label, options, selected = '', required = true) {
 
 function inputField(name, label, value = '', type = 'text', required = true, extra = '') {
   return `<label class="form-field">${label}<input name="${name}" type="${type}" value="${escapeHtml(value)}" ${required ? 'required' : ''} ${extra}></label>`;
+}
+
+function daysInMonth(year, month) {
+  return new Date(year, month, 0).getDate();
+}
+
+function paymentDateFields(date = '') {
+  const year = date ? Number(date.slice(0, 4)) : today.getFullYear();
+  const month = date ? date.slice(5, 7) : '';
+  const day = date ? date.slice(8, 10) : '';
+  const monthOptions = Array.from({ length: 12 }, (_, index) => {
+    const value = String(index + 1).padStart(2, '0');
+    return `<option value="${value}" ${value === month ? 'selected' : ''}>${index + 1}</option>`;
+  }).join('');
+  const dayOptions = month
+    ? Array.from({ length: daysInMonth(year, Number(month)) }, (_, index) => {
+      const value = String(index + 1).padStart(2, '0');
+      return `<option value="${value}" ${value === day ? 'selected' : ''}>${index + 1}</option>`;
+    }).join('')
+    : '';
+
+  return `<div class="form-field payment-date-field"><span>Payment date</span><div class="payment-date-selects"><select name="paidMonth" aria-label="Payment month"><option value="">Month</option>${monthOptions}</select><select name="paidDay" aria-label="Payment day" ${month ? '' : 'disabled'}><option value="">Day</option>${dayOptions}</select><span class="payment-date-year">${year}</span><input type="hidden" name="paidYear" value="${year}"></div><small class="payment-date-hint">Year is set automatically</small></div>`;
+}
+
+function updatePaymentDayOptions(form) {
+  const monthSelect = form.querySelector('[name="paidMonth"]');
+  const daySelect = form.querySelector('[name="paidDay"]');
+  const year = Number(form.querySelector('[name="paidYear"]').value);
+  const selectedDay = Number(daySelect.value);
+  const month = Number(monthSelect.value);
+  const dayCount = month ? daysInMonth(year, month) : 0;
+  const options = ['<option value="">Day</option>'];
+  for (let day = 1; day <= dayCount; day += 1) {
+    const value = String(day).padStart(2, '0');
+    options.push(`<option value="${value}">${day}</option>`);
+  }
+  daySelect.innerHTML = options.join('');
+  daySelect.disabled = !month;
+  if (selectedDay && selectedDay <= dayCount) daySelect.value = String(selectedDay).padStart(2, '0');
 }
 
 function openForm(type, id = '') {
@@ -793,8 +862,8 @@ function openForm(type, id = '') {
   } else if (type === 'payment') {
     const tenantOptions = records.tenants.map((tenant) => ({ value: tenant.id, label: tenant.name }));
     const statusOptions = ['Paid in full', 'Partial', 'Due', 'Overdue', 'Pending review', 'Declined'].map((value) => ({ value, label: value }));
-    const paidOn = toDatetimeLocal(existing?.paidOn);
-    entryForm.innerHTML = `${selectField('tenantId', 'Tenant *', tenantOptions, existing?.tenantId || '')}${inputField('month', 'Rent month *', existing?.month || currentMonth, 'month')}${selectField('status', 'Payment status', statusOptions, existing?.status || 'Paid in full')}${inputField('amount', 'Amount paid (₱) *', existing?.amount ?? '', 'number', true, 'min="0" step="1"')}${inputField('paidOn', 'Payment date and time', paidOn, 'datetime-local', false)}<div class="form-actions"><button type="button" class="button button-secondary" data-action="close-dialog">Cancel</button><button class="button button-primary" type="submit">${editing ? 'Save changes' : 'Record payment'}</button></div>`;
+    const paidOn = toDatetimeLocal(existing?.paidOn).slice(0, 10);
+    entryForm.innerHTML = `${selectField('tenantId', 'Tenant *', tenantOptions, existing?.tenantId || '')}${inputField('month', 'Rent month *', existing?.month || currentMonth, 'month')}${selectField('status', 'Payment status', statusOptions, existing?.status || 'Paid in full')}${inputField('amount', 'Amount paid (₱) *', existing?.amount ?? '', 'number', true, 'min="0" step="1"')}${paymentDateFields(paidOn)}<div class="form-actions"><button type="button" class="button button-secondary" data-action="close-dialog">Cancel</button><button class="button button-primary" type="submit">${editing ? 'Save changes' : 'Record payment'}</button></div>`;
   } else if (type === 'loan') {
     const tenantOptions = records.tenants.filter((tenant) => tenant.status === 'Active').map((tenant) => ({ value: tenant.id, label: tenant.name }));
     const statusOptions = ['Pending', 'Approved', 'Declined', 'Repaid'].map((value) => ({ value, label: value }));
@@ -868,12 +937,18 @@ async function saveForm(form) {
       condition: values.condition
     };
   } else if (type === 'payment') {
+    if (Boolean(values.paidMonth) !== Boolean(values.paidDay)) {
+      showToast('Choose both a payment month and day, or leave the date blank.');
+      return;
+    }
     const duplicateIndex = records.payments.findIndex((payment) => payment.id !== id && payment.tenantId === values.tenantId && payment.month === values.month);
     if (duplicateIndex >= 0) {
       showToast('A rent record already exists for this tenant and month. Edit that record instead.');
       return;
     }
-    const paidOnIso = values.paidOn ? new Date(values.paidOn).toISOString() : null;
+    const paidOnIso = values.paidMonth
+      ? new Date(`${values.paidYear}-${values.paidMonth}-${values.paidDay}T00:00:00`).toISOString()
+      : null;
     record = {
       ...records.payments[existingIndex],
       id: id || makeId(),
@@ -1067,6 +1142,50 @@ viewRoot?.addEventListener('click', async (event) => {
   if (action === 'add') openForm(type);
   else if (action === 'edit') openForm(type, id);
   else if (action === 'delete') deleteRecord(type, id);
+  else if (action === 'record-tenant-payment') {
+    const tenant = tenantById(id);
+    if (!tenant) {
+      showToast('That tenant could not be found.');
+      return;
+    }
+    openForm('payment');
+    entryForm.querySelector('[name="tenantId"]').value = tenant.id;
+  }
+  else if (action === 'toggle-current-month-payment') {
+    const tenant = tenantById(id);
+    if (!tenant) {
+      showToast('That tenant could not be found.');
+      return;
+    }
+    const existing = paymentForTenant(tenant.id);
+    const isPaid = existing?.status === 'Paid in full';
+    const now = new Date().toISOString();
+    const record = {
+      id: existing?.id || makeId(),
+      tenantId: tenant.id,
+      month: currentMonth,
+      status: isPaid ? 'Unpaid' : 'Paid in full',
+      amount: isPaid ? 0 : Number(tenant.monthlyRent) || Number(roomForTenant(tenant)?.monthlyRent) || 0,
+      method: isPaid ? '' : 'Owner recorded',
+      paidOn: isPaid ? '' : now,
+      proofImage: existing?.proofImage || '',
+      reviewedAt: isPaid ? null : now
+    };
+    const row = toDatabaseRow('payments', record);
+    button.disabled = true;
+    try {
+      const { error } = existing
+        ? await window.bordsSupabase.from('payments').update(row).eq('id', existing.id)
+        : await window.bordsSupabase.from('payments').insert([row]);
+      if (error) throw error;
+      records = await loadRecords();
+      renderView();
+      showToast(`${tenant.name} marked ${isPaid ? 'unpaid' : 'paid'} for ${new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' }).format(today)}.`);
+    } catch (error) {
+      button.disabled = false;
+      showToast(`Could not update rent status: ${error.message}`);
+    }
+  }
   else if (action === 'review-payment') {
     const payment = records.payments.find((record) => record.id === id);
     const tenant = payment && tenantById(payment.tenantId);
@@ -1241,6 +1360,9 @@ entryForm?.addEventListener('submit', async (event) => {
 
 entryForm?.addEventListener('click', (event) => {
   if (event.target.closest('[data-action="close-dialog"]')) entryDialog.close();
+});
+entryForm?.addEventListener('change', (event) => {
+  if (event.target.name === 'paidMonth') updatePaymentDayOptions(entryForm);
 });
 entryDialog?.addEventListener('click', (event) => {
   if (event.target.closest('[data-action="close-dialog"]')) entryDialog.close();

@@ -789,6 +789,11 @@ td:first-child, .product-item span { color: #27322b; }
 .sidebar-scrim { display: none; }
 .status.paid-in-full { background: #e9f2e9; color: #4d7655; }
 .status.occupied { background: #eaf1f7; color: #537fa5; }
+.payment-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-width: 82px; border: 1px solid #bcd4bf; border-radius: 999px; padding: 7px 10px; font-size: 12px; font-weight: 800; line-height: 1; }
+.payment-toggle.is-paid { background: #e9f3e9; color: #3f7048; }
+.payment-toggle.is-unpaid { border-color: #e0cfaa; background: #fbf4e5; color: #9a7139; }
+.payment-toggle-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.payment-toggle:disabled { cursor: wait; opacity: 0.65; }
 .row-actions { display: flex; align-items: center; gap: 10px; }
 .row-actions .text-button { padding: 2px 0; }
 .danger-text { color: var(--red); }
@@ -814,6 +819,9 @@ td:first-child, .product-item span { color: #27322b; }
 .entry-form { display: grid; gap: 15px; padding: 20px 24px 24px; }
 .form-field { display: grid; gap: 6px; color: var(--ink-soft); font-size: 13px; font-weight: 600; }
 .form-field input, .form-field select { width: 100%; min-height: 42px; border: 1px solid #dce4dc; border-radius: 7px; padding: 8px 11px; background: #fff; color: var(--ink); }
+.payment-date-selects { display: grid; grid-template-columns: 1fr 1fr auto; align-items: center; gap: 8px; }
+.payment-date-year { display: grid; min-width: 76px; min-height: 42px; place-items: center; border: 1px solid #dce4dc; border-radius: 7px; padding: 8px 11px; background: #f5f7fb; color: var(--ink); }
+.payment-date-hint { color: var(--muted); font-size: 11px; font-weight: 400; }
 .form-field input:focus, .form-field select:focus { outline: 2px solid #a9c7ad; outline-offset: 1px; }
 .form-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
 .toast-region { position: fixed; right: 24px; bottom: 24px; z-index: 50; max-width: min(420px, calc(100vw - 32px)); padding: 12px 16px; border-radius: 8px; color: #fff; background: #263c2a; box-shadow: 0 8px 24px rgba(16, 32, 20, 0.2); opacity: 0; pointer-events: none; transform: translateY(8px); transition: opacity 0.18s ease, transform 0.18s ease; }
@@ -981,6 +989,9 @@ tbody tr:hover { background: #18241b; }
 .status.pending, .status.partial, .status.occupied { background: #152d42; color: #63b3ed; }
 .status.warning, .status.due, .status.needs-repair { background: #383416; color: #f6e05e; }
 .status.danger, .status.overdue, .status.declined { background: #3e1b1e; color: #fc8181; }
+.payment-toggle.is-paid { border-color: #2f6342; background: #143522; color: #68d391; }
+.payment-toggle.is-unpaid { border-color: #62592b; background: #383416; color: #f6e05e; }
+.payment-date-year { border-color: #34463a; background: #0d140f; color: #edf4ee; }
 .entry-dialog { border-color: #304136; background: #121a15; color: var(--ink); }
 .entry-dialog::backdrop { background: rgba(0, 0, 0, 0.68); }
 .dialog-head { border-bottom-color: #29382e; }
@@ -1224,6 +1235,9 @@ tbody tr:hover { background: #18241b; }
   .status.pending, .status.partial, .status.occupied { border-color: #bfdbfe; background: #eff6ff; color: #1d4ed8; }
   .status.warning, .status.due, .status.needs-repair { border-color: #fde68a; background: #fef3c7; color: #b45309; }
   .status.danger, .status.overdue, .status.declined { border-color: #fecaca; background: #fee2e2; color: #b91c1c; }
+  .payment-toggle.is-paid { border-color: #bbf7d0; background: #dcfce7; color: #15803d; }
+  .payment-toggle.is-unpaid { border-color: #fde68a; background: #fef3c7; color: #b45309; }
+  .payment-date-year { border-color: #cbd7e6; background: #f4f7fb; color: #172338; }
   .danger-text { color: #c24141; }
   .text-button { color: #2563eb; }
   .text-button:hover { color: #1d4ed8; }
