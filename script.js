@@ -140,7 +140,7 @@ function toDatabaseRow(collection, record) {
       method: record.method || null,
       paid_on: record.paidOn || null,
       proof_image: record.proofImage || null,
-      reviewed_at: record.reviewedAt || null
+      reviewed_at: record.reviewedAt || new Date().toISOString()
     };
   }
   if (collection === 'loans') {
