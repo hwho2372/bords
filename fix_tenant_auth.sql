@@ -1,5 +1,6 @@
 -- ============================================================================
 -- BORDS: 1-CLICK INSTANT DATABASE FIX FOR TENANT SIGNUP & LOGIN
+-- Requires supabase-owner-data-isolation.sql to be run first.
 -- Paste and run this script in your Supabase SQL Editor:
 -- https://supabase.com/dashboard/project/exfeacpgbrkgppzyvusk/sql
 -- ============================================================================
@@ -37,6 +38,7 @@ as $$
 begin
   if (new.raw_user_meta_data ->> 'signup_type' = 'tenant'
       or new.raw_user_meta_data ->> 'role' = 'tenant')
+    and new.email_confirmed_at is not null
     and coalesce(new.raw_app_meta_data ->> 'role', '') in ('', 'tenant')
   then
     new.raw_app_meta_data :=
@@ -58,8 +60,9 @@ declare
   matched_tenant_id uuid;
 begin
   if new.email is null
-    or ((new.raw_user_meta_data ->> 'signup_type') is distinct from 'tenant'
-        and (new.raw_app_meta_data ->> 'role') is distinct from 'tenant')
+    or new.email_confirmed_at is null
+    or (new.raw_user_meta_data ->> 'signup_type') is distinct from 'tenant'
+    or (new.raw_app_meta_data ->> 'role') is distinct from 'tenant'
   then
     return new;
   end if;
@@ -82,6 +85,7 @@ begin
   select t.id into matched_tenant_id
   from public.tenants t
   where lower(btrim(t.email)) = lower(btrim(new.email))
+    and t.owner_id is not null
     and t.user_id is null
   limit 1;
 
@@ -89,22 +93,6 @@ begin
     update public.tenants
     set user_id = new.id
     where id = matched_tenant_id and user_id is null;
-  else
-    insert into public.tenants (id, name, email, phone, room_id, monthly_rent, status, user_id)
-    values (
-      gen_random_uuid(),
-      coalesce(nullif(btrim(new.raw_user_meta_data ->> 'full_name'), ''), split_part(new.email, '@', 1)),
-      new.email,
-      coalesce(nullif(btrim(new.raw_user_meta_data ->> 'phone'), ''), ''),
-      null,
-      0,
-      'Active',
-      new.id
-    )
-    on conflict (lower(btrim(email)))
-      where email is not null and btrim(email) <> ''
-      do update set user_id = excluded.user_id
-      where public.tenants.user_id is null;
   end if;
 
   return new;
@@ -114,7 +102,7 @@ $$;
 -- Reattach triggers
 drop trigger if exists set_tenant_role_on_verified_signup on auth.users;
 create trigger set_tenant_role_on_verified_signup
-  before insert or update of email, raw_user_meta_data
+  before insert or update of email, email_confirmed_at, raw_user_meta_data
   on auth.users
   for each row
   execute function private.set_tenant_role_on_verified_signup();
@@ -148,13 +136,12 @@ begin
   select email, raw_user_meta_data ->> 'full_name', raw_user_meta_data ->> 'phone'
   into v_email, v_name, v_phone
   from auth.users
-  where id = v_user_id;
-
-  -- Ensure app_metadata contains role 'tenant'
-  update auth.users
-  set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"tenant"}'::jsonb
   where id = v_user_id
     and coalesce(raw_app_meta_data ->> 'role', '') in ('', 'tenant');
+
+  if v_email is null then
+    return jsonb_build_object('success', false, 'error', 'This account is not a tenant account.');
+  end if;
 
   -- Check if already linked
   select id into v_tenant_id
@@ -166,6 +153,7 @@ begin
     select id into v_tenant_id
     from public.tenants
     where lower(btrim(email)) = lower(btrim(v_email))
+      and owner_id is not null
       and user_id is null
     limit 1;
 
@@ -173,21 +161,17 @@ begin
       update public.tenants
       set user_id = v_user_id
       where id = v_tenant_id;
-    else
-      insert into public.tenants (id, name, email, phone, room_id, monthly_rent, status, user_id)
-      values (
-        gen_random_uuid(),
-        coalesce(nullif(btrim(v_name), ''), split_part(v_email, '@', 1)),
-        v_email,
-        coalesce(nullif(btrim(v_phone), ''), ''),
-        null,
-        0,
-        'Active',
-        v_user_id
-      )
-      returning id into v_tenant_id;
     end if;
   end if;
+
+  if v_tenant_id is null then
+    return jsonb_build_object('success', false, 'error', 'No tenant record matches your email. Ask the Owner to add you first.');
+  end if;
+
+  update auth.users
+  set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"tenant"}'::jsonb
+  where id = v_user_id
+    and coalesce(raw_app_meta_data ->> 'role', '') in ('', 'tenant');
 
   -- Ensure saved full name in auth metadata is synchronized to public.tenants
   if coalesce(nullif(btrim(v_name), ''), '') <> '' and v_name <> split_part(v_email, '@', 1) then
@@ -202,6 +186,7 @@ end;
 $$;
 
 grant execute on function public.ensure_tenant_profile() to authenticated;
+revoke all on function public.ensure_tenant_profile() from public, anon;
 
 -- 6. Immediately link and fix all existing tenant accounts in auth.users
 do $$
@@ -210,36 +195,28 @@ declare
   t_id uuid;
 begin
   for u in
-    select id, email, raw_user_meta_data ->> 'full_name' as full_name, raw_user_meta_data ->> 'phone' as phone
+    select id, email
     from auth.users
-    where coalesce(raw_app_meta_data ->> 'role', '') in ('', 'tenant')
+    where email_confirmed_at is not null
+      and coalesce(raw_app_meta_data ->> 'role', '') in ('', 'tenant')
   loop
-    update auth.users
-    set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"tenant"}'::jsonb
-    where id = u.id;
-
     select id into t_id from public.tenants where user_id = u.id limit 1;
     if t_id is null then
-      select id into t_id from public.tenants where lower(btrim(email)) = lower(btrim(u.email)) and user_id is null limit 1;
+      select id into t_id
+      from public.tenants
+      where lower(btrim(email)) = lower(btrim(u.email))
+        and owner_id is not null
+        and user_id is null
+      limit 1;
       if t_id is not null then
         update public.tenants set user_id = u.id where id = t_id;
-      else
-        insert into public.tenants (id, name, email, phone, room_id, monthly_rent, status, user_id)
-        values (
-          gen_random_uuid(),
-          coalesce(nullif(btrim(u.full_name), ''), split_part(u.email, '@', 1)),
-          u.email,
-          coalesce(nullif(btrim(u.phone), ''), ''),
-          null,
-          0,
-          'Active',
-          u.id
-        )
-        on conflict (lower(btrim(email)))
-          where email is not null and btrim(email) <> ''
-          do update set user_id = excluded.user_id
-          where public.tenants.user_id is null;
       end if;
+    end if;
+    if t_id is not null then
+      update auth.users
+      set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"tenant"}'::jsonb
+      where id = u.id
+        and coalesce(raw_app_meta_data ->> 'role', '') in ('', 'tenant');
     end if;
   end loop;
 end;
@@ -282,7 +259,14 @@ begin
     return jsonb_build_object('success', false, 'error', 'Name cannot be empty');
   end if;
 
-  select email into v_email from auth.users where id = v_user_id;
+  select email into v_email
+  from auth.users
+  where id = v_user_id
+    and raw_app_meta_data ->> 'role' = 'tenant';
+
+  if v_email is null then
+    return jsonb_build_object('success', false, 'error', 'This account is not a tenant account.');
+  end if;
 
   update public.tenants
   set
@@ -296,7 +280,11 @@ begin
     emergency_contact_phone = coalesce(btrim(p_emergency_contact_phone), ''),
     user_id = v_user_id
   where user_id = v_user_id
-     or (user_id is null and lower(btrim(email)) = lower(btrim(v_email)));
+     or (
+       user_id is null
+       and owner_id is not null
+       and lower(btrim(email)) = lower(btrim(v_email))
+     );
 
   update auth.users
   set raw_user_meta_data = coalesce(raw_user_meta_data, '{}'::jsonb) || jsonb_build_object(
@@ -317,4 +305,4 @@ end;
 $$;
 
 grant execute on function public.update_tenant_profile(text, text, integer, text, text, text, text, text) to authenticated;
-grant execute on function public.update_tenant_profile(text, text) to authenticated;
+revoke all on function public.update_tenant_profile(text, text, integer, text, text, text, text, text) from public, anon;

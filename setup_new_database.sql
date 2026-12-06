@@ -31,17 +31,20 @@ create extension if not exists "pgcrypto";
 -- ROOMS TABLE
 create table public.rooms (
   id uuid primary key default gen_random_uuid(),
-  number text not null unique,
+  owner_id uuid not null references auth.users (id),
+  number text not null,
   type text not null check (type in ('Single', 'Shared')),
   beds integer not null check (beds >= 1),
   monthly_rent numeric not null check (monthly_rent >= 0),
   condition text not null default 'Ready' check (condition in ('Ready', 'Needs repair')),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  constraint rooms_owner_number_key unique (owner_id, number)
 );
 
 -- TENANTS TABLE (with resident profiling columns)
 create table public.tenants (
   id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null references auth.users (id),
   name text not null,
   email text,
   phone text default '',
@@ -120,14 +123,20 @@ create index idx_payments_tenant_status on public.payments (tenant_id, status);
 -- ============================================================================
 -- 3. VIEWS
 -- ============================================================================
-create or replace view public.tenant_directory with (security_invoker = true) as
+create or replace view public.tenant_directory with (security_invoker = false) as
   select id, name
   from public.tenants
-  where status = 'Active';
+  where status = 'Active'
+    and (auth.jwt() -> 'app_metadata' ->> 'role') = 'tenant'
+    and owner_id = (
+      select t.owner_id
+      from public.tenants t
+      where t.user_id = (select auth.uid())
+    );
 
 grant select on public.tenant_directory to authenticated;
 
-create or replace view public.room_availability with (security_invoker = true) as
+create or replace view public.room_availability with (security_invoker = false) as
   select
     r.id,
     r.number,
@@ -138,7 +147,13 @@ create or replace view public.room_availability with (security_invoker = true) a
     count(t.id)::integer as occupied_beds
   from public.rooms r
   left join public.tenants t
-    on t.room_id = r.id and t.status = 'Active'
+    on t.room_id = r.id and t.status = 'Active' and t.owner_id = r.owner_id
+  where (auth.jwt() -> 'app_metadata' ->> 'role') = 'tenant'
+    and r.owner_id = (
+      select t.owner_id
+      from public.tenants t
+      where t.user_id = (select auth.uid())
+    )
   group by r.id, r.number, r.type, r.beds, r.monthly_rent, r.condition;
 
 grant select on public.room_availability to authenticated;
@@ -153,61 +168,67 @@ alter table public.loans enable row level security;
 alter table public.room_requests enable row level security;
 
 -- Rooms policies
-create policy "anyone reads rooms"
+create policy "tenant reads rooms in own house"
   on public.rooms for select to authenticated
-  using (true);
+  using (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'tenant'
+    and owner_id = (
+      select t.owner_id
+      from public.tenants t
+      where t.user_id = (select auth.uid())
+    )
+  );
 
 create policy "owner manages rooms"
   on public.rooms for all to authenticated
-  using ((auth.jwt() -> 'app_metadata' ->> 'role') = 'owner')
-  with check ((auth.jwt() -> 'app_metadata' ->> 'role') = 'owner');
+  using (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+    and owner_id = (select auth.uid())
+  )
+  with check (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+    and owner_id = (select auth.uid())
+  );
 
 -- Tenants policies
-create policy "tenant reads own profile or active list"
+create policy "tenant reads own profile"
   on public.tenants for select to authenticated
   using (
     user_id = (select auth.uid())
-    or status = 'Active'
-    or (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
-  );
-
-create policy "tenant inserts own profile"
-  on public.tenants for insert to authenticated
-  with check (
-    user_id = (select auth.uid())
-    or (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
-  );
-
-create policy "tenant updates own profile"
-  on public.tenants for update to authenticated
-  using (
-    user_id = (select auth.uid())
-    or (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
-  )
-  with check (
-    user_id = (select auth.uid())
-    or (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+    or (
+      (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+      and owner_id = (select auth.uid())
+    )
   );
 
 create policy "owner manages tenants"
   on public.tenants for all to authenticated
-  using ((auth.jwt() -> 'app_metadata' ->> 'role') = 'owner')
-  with check ((auth.jwt() -> 'app_metadata' ->> 'role') = 'owner');
+  using (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+    and owner_id = (select auth.uid())
+  )
+  with check (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+    and owner_id = (select auth.uid())
+  );
 
 -- Payments policies
 create policy "tenant reads own payments"
   on public.payments for select to authenticated
   using (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'tenant'
+    and
     exists (
       select 1 from public.tenants t
       where t.id = tenant_id and t.user_id = (select auth.uid())
     )
-    or (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
   );
 
 create policy "tenant submits own payments"
   on public.payments for insert to authenticated
   with check (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'tenant'
+    and
     status = 'Pending review'
     and reviewed_at is null
     and exists (
@@ -236,62 +257,132 @@ create policy "tenant updates own pending payments"
 
 create policy "owner manages payments"
   on public.payments for all to authenticated
-  using ((auth.jwt() -> 'app_metadata' ->> 'role') = 'owner')
-  with check ((auth.jwt() -> 'app_metadata' ->> 'role') = 'owner');
+  using (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+    and exists (
+      select 1 from public.tenants t
+      where t.id = tenant_id and t.owner_id = (select auth.uid())
+    )
+  )
+  with check (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+    and exists (
+      select 1 from public.tenants t
+      where t.id = tenant_id and t.owner_id = (select auth.uid())
+    )
+  );
 
 -- Loans policies
 create policy "tenant reads related loans"
   on public.loans for select to authenticated
   using (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'tenant'
+    and
     exists (
       select 1 from public.tenants t
       where (t.id = borrower_id or t.id = lender_id)
         and t.user_id = (select auth.uid())
     )
-    or (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
   );
 
 create policy "tenant requests loans"
   on public.loans for insert to authenticated
   with check (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'tenant'
+    and
     status = 'Pending'
     and borrower_id <> lender_id
     and exists (
-      select 1 from public.tenants t
-      where t.id = borrower_id and t.user_id = (select auth.uid())
+      select 1
+      from public.tenants borrower
+      join public.tenants lender on lender.id = lender_id
+      where borrower.id = borrower_id
+        and borrower.user_id = (select auth.uid())
+        and borrower.owner_id = lender.owner_id
     )
   );
 
 create policy "owner manages loans"
   on public.loans for all to authenticated
-  using ((auth.jwt() -> 'app_metadata' ->> 'role') = 'owner')
-  with check ((auth.jwt() -> 'app_metadata' ->> 'role') = 'owner');
+  using (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+    and exists (
+      select 1 from public.tenants t
+      where t.id = borrower_id and t.owner_id = (select auth.uid())
+    )
+    and exists (
+      select 1 from public.tenants t
+      where t.id = lender_id and t.owner_id = (select auth.uid())
+    )
+  )
+  with check (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+    and exists (
+      select 1 from public.tenants t
+      where t.id = borrower_id and t.owner_id = (select auth.uid())
+    )
+    and exists (
+      select 1 from public.tenants t
+      where t.id = lender_id and t.owner_id = (select auth.uid())
+    )
+  );
 
 -- Room requests policies
 create policy "tenant reads own room requests"
   on public.room_requests for select to authenticated
   using (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'tenant'
+    and
     exists (
       select 1 from public.tenants t
       where t.id = tenant_id and t.user_id = (select auth.uid())
     )
-    or (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
   );
 
 create policy "tenant submits room requests"
   on public.room_requests for insert to authenticated
   with check (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'tenant'
+    and
     status = 'Pending'
     and exists (
       select 1 from public.tenants t
       where t.id = tenant_id and t.user_id = (select auth.uid())
     )
+    and exists (
+      select 1
+      from public.tenants t
+      join public.rooms r on r.id = room_requests.room_id
+      where t.id = room_requests.tenant_id
+        and t.user_id = (select auth.uid())
+        and r.owner_id = t.owner_id
+    )
   );
 
 create policy "owner manages room requests"
   on public.room_requests for all to authenticated
-  using ((auth.jwt() -> 'app_metadata' ->> 'role') = 'owner')
-  with check ((auth.jwt() -> 'app_metadata' ->> 'role') = 'owner');
+  using (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+    and exists (
+      select 1 from public.tenants t
+      where t.id = tenant_id and t.owner_id = (select auth.uid())
+    )
+    and exists (
+      select 1 from public.rooms r
+      where r.id = room_id and r.owner_id = (select auth.uid())
+    )
+  )
+  with check (
+    (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+    and exists (
+      select 1 from public.tenants t
+      where t.id = tenant_id and t.owner_id = (select auth.uid())
+    )
+    and exists (
+      select 1 from public.rooms r
+      where r.id = room_id and r.owner_id = (select auth.uid())
+    )
+  );
 
 -- ============================================================================
 -- 5. AUTOMATED AUTH TRIGGERS & RPC FUNCTIONS
@@ -307,6 +398,7 @@ as $$
 begin
   if (new.raw_user_meta_data ->> 'signup_type' = 'tenant'
       or new.raw_user_meta_data ->> 'role' = 'tenant')
+    and new.email_confirmed_at is not null
     and coalesce(new.raw_app_meta_data ->> 'role', '') in ('', 'tenant')
   then
     new.raw_app_meta_data :=
@@ -327,25 +419,17 @@ declare
   matched_tenant_id uuid;
 begin
   if new.email is null
-    or ((new.raw_user_meta_data ->> 'signup_type') is distinct from 'tenant'
-        and (new.raw_app_meta_data ->> 'role') is distinct from 'tenant')
+    or new.email_confirmed_at is null
+    or (new.raw_user_meta_data ->> 'signup_type') is distinct from 'tenant'
+    or (new.raw_app_meta_data ->> 'role') is distinct from 'tenant'
   then
-    return new;
-  end if;
-
-  if coalesce(new.raw_app_meta_data ->> 'role', '') <> 'tenant' then
-    update auth.users
-    set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"tenant"}'::jsonb
-    where id = new.id;
-  end if;
-
-  if exists (select 1 from public.tenants t where t.user_id = new.id) then
     return new;
   end if;
 
   select t.id into matched_tenant_id
   from public.tenants t
   where lower(btrim(t.email)) = lower(btrim(new.email))
+    and t.owner_id is not null
     and t.user_id is null
   limit 1;
 
@@ -353,22 +437,41 @@ begin
     update public.tenants
     set user_id = new.id
     where id = matched_tenant_id and user_id is null;
-  else
-    insert into public.tenants (id, name, email, phone, room_id, monthly_rent, status, user_id)
-    values (
-      gen_random_uuid(),
-      coalesce(nullif(btrim(new.raw_user_meta_data ->> 'full_name'), ''), split_part(new.email, '@', 1)),
-      new.email,
-      coalesce(nullif(btrim(new.raw_user_meta_data ->> 'phone'), ''), ''),
-      null,
-      0,
-      'Active',
-      new.id
-    )
-    on conflict (lower(btrim(email)))
-      where email is not null and btrim(email) <> ''
-      do update set user_id = excluded.user_id
-      where public.tenants.user_id is null;
+  end if;
+
+  return new;
+end;
+$$;
+
+create or replace function private.link_existing_tenant_account()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  matched_user_id uuid;
+begin
+  if new.email is null or btrim(new.email) = '' or new.user_id is not null then
+    return new;
+  end if;
+
+  select u.id into matched_user_id
+  from auth.users u
+  where lower(btrim(u.email)) = lower(btrim(new.email))
+    and u.email_confirmed_at is not null
+    and coalesce(u.raw_app_meta_data ->> 'role', '') in ('', 'tenant')
+  limit 1;
+
+  if matched_user_id is not null then
+    update public.tenants
+    set user_id = matched_user_id
+    where id = new.id and user_id is null;
+
+    update auth.users
+    set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"tenant"}'::jsonb
+    where id = matched_user_id
+      and coalesce(raw_app_meta_data ->> 'role', '') in ('', 'tenant');
   end if;
 
   return new;
@@ -376,7 +479,7 @@ end;
 $$;
 
 create trigger set_tenant_role_on_verified_signup
-  before insert or update of email, raw_user_meta_data
+  before insert or update of email, email_confirmed_at, raw_user_meta_data
   on auth.users
   for each row
   execute function private.set_tenant_role_on_verified_signup();
@@ -386,6 +489,16 @@ create trigger create_verified_tenant_profile
   on auth.users
   for each row
   execute function private.create_verified_tenant_profile();
+
+create trigger link_existing_tenant_account
+  after insert or update of email
+  on public.tenants
+  for each row
+  execute function private.link_existing_tenant_account();
+
+revoke all on function private.set_tenant_role_on_verified_signup() from public, anon, authenticated;
+revoke all on function private.create_verified_tenant_profile() from public, anon, authenticated;
+revoke all on function private.link_existing_tenant_account() from public, anon, authenticated;
 
 -- Self-healing RPC function
 create or replace function public.ensure_tenant_profile()
@@ -409,33 +522,34 @@ begin
   select email, raw_user_meta_data ->> 'full_name', raw_user_meta_data ->> 'phone'
   into v_email, v_name, v_phone
   from auth.users
-  where id = v_user_id;
+  where id = v_user_id
+    and coalesce(raw_app_meta_data ->> 'role', '') in ('', 'tenant');
+
+  if v_email is null then
+    return jsonb_build_object('success', false, 'error', 'This account is not a tenant account.');
+  end if;
+
+  select id into v_tenant_id from public.tenants where user_id = v_user_id limit 1;
+  if v_tenant_id is null then
+    select id into v_tenant_id
+    from public.tenants
+    where lower(btrim(email)) = lower(btrim(v_email))
+      and owner_id is not null
+      and user_id is null
+    limit 1;
+    if v_tenant_id is not null then
+      update public.tenants set user_id = v_user_id where id = v_tenant_id;
+    end if;
+  end if;
+
+  if v_tenant_id is null then
+    return jsonb_build_object('success', false, 'error', 'No tenant record matches your email. Ask the Owner to add you first.');
+  end if;
 
   update auth.users
   set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"tenant"}'::jsonb
   where id = v_user_id
     and coalesce(raw_app_meta_data ->> 'role', '') in ('', 'tenant');
-
-  select id into v_tenant_id from public.tenants where user_id = v_user_id limit 1;
-  if v_tenant_id is null then
-    select id into v_tenant_id from public.tenants where lower(btrim(email)) = lower(btrim(v_email)) and user_id is null limit 1;
-    if v_tenant_id is not null then
-      update public.tenants set user_id = v_user_id where id = v_tenant_id;
-    else
-      insert into public.tenants (id, name, email, phone, room_id, monthly_rent, status, user_id)
-      values (
-        gen_random_uuid(),
-        coalesce(nullif(btrim(v_name), ''), split_part(v_email, '@', 1)),
-        v_email,
-        coalesce(nullif(btrim(v_phone), ''), ''),
-        null,
-        0,
-        'Active',
-        v_user_id
-      )
-      returning id into v_tenant_id;
-    end if;
-  end if;
 
   -- Ensure saved full name in auth metadata is synchronized to public.tenants
   if coalesce(nullif(btrim(v_name), ''), '') <> '' and v_name <> split_part(v_email, '@', 1) then
@@ -450,6 +564,7 @@ end;
 $$;
 
 grant execute on function public.ensure_tenant_profile() to authenticated;
+revoke all on function public.ensure_tenant_profile() from public, anon;
 
 -- Atomic Room Request Approval for Owner Dashboard
 create or replace function public.approve_room_request(p_request_id uuid)
@@ -462,7 +577,24 @@ declare
   v_room record;
   v_occupied integer;
 begin
-  select * into v_req from public.room_requests where id = p_request_id for update;
+  if auth.uid() is null
+    or (auth.jwt() -> 'app_metadata' ->> 'role') <> 'owner'
+  then
+    return jsonb_build_object('success', false, 'message', 'Only the house owner can approve room requests.');
+  end if;
+
+  select * into v_req
+  from public.room_requests
+  where id = p_request_id
+    and exists (
+      select 1 from public.tenants t
+      where t.id = tenant_id and t.owner_id = auth.uid()
+    )
+    and exists (
+      select 1 from public.rooms r
+      where r.id = room_id and r.owner_id = auth.uid()
+    )
+  for update;
   if not found or v_req.status <> 'Pending' then
     return jsonb_build_object('success', false, 'message', 'Request is no longer pending.');
   end if;
@@ -472,14 +604,16 @@ begin
     return jsonb_build_object('success', false, 'message', 'This room needs repair and cannot accept tenants.');
   end if;
 
-  select count(*) into v_occupied from public.tenants where room_id = v_room.id and status = 'Active';
+  select count(*) into v_occupied
+  from public.tenants
+  where room_id = v_room.id and owner_id = auth.uid() and status = 'Active';
   if v_occupied >= v_room.beds then
     return jsonb_build_object('success', false, 'message', 'This room is already at full capacity.');
   end if;
 
   update public.tenants
   set room_id = v_room.id, monthly_rent = v_room.monthly_rent, status = 'Active'
-  where id = v_req.tenant_id;
+  where id = v_req.tenant_id and owner_id = auth.uid();
 
   update public.room_requests
   set status = 'Approved', reviewed_at = now()
@@ -490,6 +624,7 @@ end;
 $$;
 
 grant execute on function public.approve_room_request(uuid) to authenticated;
+revoke all on function public.approve_room_request(uuid) from public, anon;
 
 -- Helper to designate an owner account with 1 command:
 -- Example: SELECT public.assign_owner_role('myowner@example.com');
@@ -516,6 +651,8 @@ begin
   return 'User ' || p_email || ' successfully assigned role: owner';
 end;
 $$;
+
+revoke all on function public.assign_owner_role(text) from public, anon, authenticated;
 
 -- Grant permissions to authenticated users
 grant select (email) on public.tenants to authenticated;
@@ -549,7 +686,14 @@ begin
     return jsonb_build_object('success', false, 'error', 'Name cannot be empty');
   end if;
 
-  select email into v_email from auth.users where id = v_user_id;
+  select email into v_email
+  from auth.users
+  where id = v_user_id
+    and raw_app_meta_data ->> 'role' = 'tenant';
+
+  if v_email is null then
+    return jsonb_build_object('success', false, 'error', 'This account is not a tenant account.');
+  end if;
 
   update public.tenants
   set
@@ -563,7 +707,11 @@ begin
     emergency_contact_phone = coalesce(btrim(p_emergency_contact_phone), ''),
     user_id = v_user_id
   where user_id = v_user_id
-     or (user_id is null and lower(btrim(email)) = lower(btrim(v_email)));
+     or (
+       user_id is null
+       and owner_id is not null
+       and lower(btrim(email)) = lower(btrim(v_email))
+     );
 
   update auth.users
   set raw_user_meta_data = coalesce(raw_user_meta_data, '{}'::jsonb) || jsonb_build_object(
@@ -584,16 +732,4 @@ end;
 $$;
 
 grant execute on function public.update_tenant_profile(text, text, integer, text, text, text, text, text) to authenticated;
-grant execute on function public.update_tenant_profile(text, text) to authenticated;
-
--- ============================================================================
--- 6. INITIAL SEED DATA (Ready-to-use boarding rooms)
--- ============================================================================
-insert into public.rooms (number, type, beds, monthly_rent, condition) values
-  ('R-101', 'Single', 1, 3500.00, 'Ready'),
-  ('R-102', 'Shared', 2, 2200.00, 'Ready'),
-  ('R-103', 'Single', 1, 3800.00, 'Ready'),
-  ('R-201', 'Shared', 4, 1800.00, 'Ready'),
-  ('R-202', 'Shared', 2, 2400.00, 'Ready'),
-  ('R-203', 'Single', 1, 4000.00, 'Needs repair')
-on conflict (number) do nothing;
+revoke all on function public.update_tenant_profile(text, text, integer, text, text, text, text, text) from public, anon;

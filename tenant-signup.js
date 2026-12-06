@@ -54,12 +54,25 @@ tenantSignupForm.addEventListener('submit', async (event) => {
 
     // If Supabase returned an active session immediately (auto-confirm enabled)
     if (data.session) {
-      tenantSignupFeedback.textContent = 'Account created successfully! Preparing your tenant portal…';
-      try {
-        await window.bordsSupabase.rpc('ensure_tenant_profile');
-      } catch (rpcErr) {
-        // Fallback: silent continue
+      const { data: profile, error: profileError } = await window.bordsSupabase.rpc('ensure_tenant_profile');
+      if (profileError) {
+        const { error: signOutError } = await window.bordsSupabase.auth.signOut();
+        if (signOutError) throw signOutError;
+        tenantSignupForm.hidden = true;
+        resendConfirmationButton.hidden = false;
+        tenantSignupFeedback.textContent = `Account created, but the tenant profile could not be linked: ${profileError.message}. Ask the Owner to add your email, then sign in as Tenant.`;
+        return;
       }
+      if (!profile?.success) {
+        const { error: signOutError } = await window.bordsSupabase.auth.signOut();
+        if (signOutError) throw signOutError;
+        tenantSignupForm.hidden = true;
+        resendConfirmationButton.hidden = false;
+        tenantSignupFeedback.textContent = `${profile?.error || 'Your tenant profile is not linked yet.'} Ask the Owner to add your email, then sign in as Tenant.`;
+        return;
+      }
+
+      tenantSignupFeedback.textContent = 'Account created successfully! Preparing your tenant portal…';
       setTimeout(() => {
         window.location.replace('tenant.html');
       }, 1000);
@@ -69,7 +82,7 @@ tenantSignupForm.addEventListener('submit', async (event) => {
     // If email confirmation is required by Supabase
     tenantSignupForm.hidden = true;
     resendConfirmationButton.hidden = false;
-    tenantSignupFeedback.textContent = 'Account created! If your boarding house requires email confirmation, please check your inbox and confirm your address, then sign in as Tenant. If confirmation is not required, you can sign in directly.';
+    tenantSignupFeedback.textContent = 'Account created. Confirm your email, then ask the Owner to add you to their tenant list using this email. You can sign in as Tenant after your account is linked.';
   } catch (error) {
     tenantSignupFeedback.textContent = `Could not create account: ${error.message}`;
     submitButton.disabled = false;

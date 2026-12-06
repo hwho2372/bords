@@ -35,6 +35,7 @@ function emptyRecords() {
 
 let records = emptyRecords();
 let currentView = 'overview';
+let currentOwnerId = null;
 
 function fromDatabaseRow(collection, row) {
   if (collection === 'rooms') {
@@ -102,6 +103,7 @@ function toDatabaseRow(collection, record) {
   if (collection === 'rooms') {
     return {
       id: record.id,
+      owner_id: currentOwnerId,
       number: record.number,
       type: record.type,
       beds: record.beds,
@@ -112,6 +114,7 @@ function toDatabaseRow(collection, record) {
   if (collection === 'tenants') {
     const row = {
       id: record.id,
+      owner_id: currentOwnerId,
       name: record.name,
       email: record.email || null,
       user_id: record.accountUserId || null,
@@ -1372,6 +1375,7 @@ async function startOwnerDashboard() {
       window.location.replace('index.html');
       return;
     }
+    currentOwnerId = data.session.user.id;
     records = await loadRecords();
     renderView('overview');
   } catch (error) {
