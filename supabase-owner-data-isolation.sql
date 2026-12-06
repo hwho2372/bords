@@ -423,9 +423,27 @@ begin
 end;
 $$;
 
+create or replace function private.set_owner_id_for_owner_insert()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_user_id uuid := auth.uid();
+begin
+  if v_user_id is not null
+    and (auth.jwt() -> 'app_metadata' ->> 'role') = 'owner'
+  then
+    new.owner_id := v_user_id;
+  end if;
+  return new;
+end;
+$$;
+
 revoke all on function private.set_tenant_role_on_verified_signup() from public, anon, authenticated;
 revoke all on function private.create_verified_tenant_profile() from public, anon, authenticated;
 revoke all on function private.link_existing_tenant_account() from public, anon, authenticated;
+revoke all on function private.set_owner_id_for_owner_insert() from public, anon, authenticated;
 
 drop trigger if exists set_tenant_role_on_verified_signup on auth.users;
 create trigger set_tenant_role_on_verified_signup
@@ -447,6 +465,18 @@ create trigger link_existing_tenant_account
   on public.tenants
   for each row
   execute function private.link_existing_tenant_account();
+
+drop trigger if exists set_owner_id_on_room_insert on public.rooms;
+create trigger set_owner_id_on_room_insert
+  before insert on public.rooms
+  for each row
+  execute function private.set_owner_id_for_owner_insert();
+
+drop trigger if exists set_owner_id_on_tenant_insert on public.tenants;
+create trigger set_owner_id_on_tenant_insert
+  before insert on public.tenants
+  for each row
+  execute function private.set_owner_id_for_owner_insert();
 
 do $$
 declare
