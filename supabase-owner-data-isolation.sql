@@ -56,11 +56,13 @@ alter table public.loans enable row level security;
 alter table public.room_requests enable row level security;
 
 drop policy if exists "anyone reads rooms" on public.rooms;
+drop policy if exists "bords owner access rooms" on public.rooms;
 drop policy if exists "tenant reads rooms in own house" on public.rooms;
 drop policy if exists "bords tenant reads rooms" on public.rooms;
 drop policy if exists "owner manages rooms" on public.rooms;
 drop policy if exists "bords owner manages rooms" on public.rooms;
 
+drop policy if exists "bords owner access tenants" on public.tenants;
 drop policy if exists "tenant reads own profile or active list" on public.tenants;
 drop policy if exists "tenant reads own profile" on public.tenants;
 drop policy if exists "tenant inserts own profile" on public.tenants;
@@ -71,6 +73,7 @@ drop policy if exists "bords tenant creates own profile" on public.tenants;
 drop policy if exists "bords tenant updates own profile" on public.tenants;
 drop policy if exists "bords owner manages tenants" on public.tenants;
 
+drop policy if exists "bords owner access payments" on public.payments;
 drop policy if exists "tenant reads own payments" on public.payments;
 drop policy if exists "tenant submits own payments" on public.payments;
 drop policy if exists "tenant updates own pending payments" on public.payments;
@@ -80,6 +83,7 @@ drop policy if exists "bords tenant submits own payments" on public.payments;
 drop policy if exists "bords tenant resubmits own unreviewed payments" on public.payments;
 drop policy if exists "bords owner manages payments" on public.payments;
 
+drop policy if exists "bords owner access loans" on public.loans;
 drop policy if exists "tenant reads related loans" on public.loans;
 drop policy if exists "tenant requests loans" on public.loans;
 drop policy if exists "owner manages loans" on public.loans;
@@ -87,6 +91,7 @@ drop policy if exists "bords tenant reads related loans" on public.loans;
 drop policy if exists "bords tenant requests loans" on public.loans;
 drop policy if exists "bords owner manages loans" on public.loans;
 
+drop policy if exists "bords owner access room requests" on public.room_requests;
 drop policy if exists "tenant reads own room requests" on public.room_requests;
 drop policy if exists "tenant submits room requests" on public.room_requests;
 drop policy if exists "owner manages room requests" on public.room_requests;
