@@ -49,6 +49,12 @@ alter table public.rooms
 create index if not exists idx_rooms_owner_id on public.rooms (owner_id);
 create index if not exists idx_tenants_owner_id on public.tenants (owner_id);
 
+alter table public.rooms enable row level security;
+alter table public.tenants enable row level security;
+alter table public.payments enable row level security;
+alter table public.loans enable row level security;
+alter table public.room_requests enable row level security;
+
 drop policy if exists "anyone reads rooms" on public.rooms;
 drop policy if exists "tenant reads rooms in own house" on public.rooms;
 drop policy if exists "bords tenant reads rooms" on public.rooms;
